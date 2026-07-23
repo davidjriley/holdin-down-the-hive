@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Jayden Bee's Holdin' Down The Hive</title>
+  <style>
+    body {
+      margin: 0;
+      background-color: #1a1a1a;
+      color: #fff;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+    canvas {
+      border: 4px solid #444;
+      background-color: #2b2b2b;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      image-rendering: pixelated; /* Crisp rendering for pixel art */
+    }
+    .controls {
+      margin-top: 12px;
+      font-size: 14px;
+      color: #aaa;
+    }
+  </style>
+</head>
+<body>
+
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+  <div class="controls">
+    <strong>Controls:</strong> WASD or Arrow Keys to Move | Aim stinger at incoming invaders!
+  </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// --- GAME STATES ---
+const STATE_SPLASH = 0;
+const STATE_PLAYING = 1;
+const STATE_GAMEOVER = 2;
+let currentGameState = STATE_SPLASH; // START ON SPLASH SCREEN
+
+// --- GAME STATE VARIABLES ---
+let lastTime = 0;
+let animTimer = 0;
+let currentFrame = 0; // 0 to 3 for 4-frame animation loop
+
+let hive, bee, enemies, spawnTimer, score;
+const spawnInterval = 1.5; // seconds per enemy
+
+// --- INPUT HANDLING ---
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  // Press Any Key logic on Splash or Game Over
+  if (currentGameState === STATE_SPLASH) {
+    initNewGame();
+    currentGameState = STATE_PLAYING;
+  } else if (currentGameState === STATE_GAMEOVER) {
+    currentGameState = STATE_SPLASH; // Back to Splash before Restart
+  }
+});
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+// --- PROCEDURAL 4-FRAME SPRITE GENERATORS ---
+// Generating custom sprites with curly hair and hazel eyes.
+function createBeeFrame(frameIndex) {
+  const offscreen = document.createElement('canvas');
+  offscreen.width = 32;
+  offscreen.height = 32;
+  const octx = offscreen.getContext('2d');
+
+  // Wing offset cycling based on frame (0 to 3)
+  const wingOffsets = [0, -4, -1, 3];
+  const wingY = wingOffsets[frameIndex];
+
+  // Wings
+  octx.fillStyle = 'rgba(200, 240, 255, 0.8)';
+  octx.beginPath();
+  octx.ellipse(16, 12 + wingY, 10, 4, Math.PI / 4, 0, Math.PI * 2);
+  octx.ellipse(16, 12 - wingY, 10, 4, -Math.PI / 4, 0, Math.PI * 2);
+  octx.fill();
+
+  // Bee Body (Stripes)
+  octx.fillStyle = '#ffcc00'; // Yellow base
+  octx.beginPath();
+  octx.arc(16, 16, 10, 0, Math.PI * 2);
+  octx.fill();
+
+  // Black stripes
+  octx.fillStyle = '#111';
+  octx.fillRect(12, 8, 3, 16);
+  octx.fillRect(18, 9, 3, 14);
+
+  // Stinger (Points Right by default)
+  octx.fillStyle = '#e63946';
+  octx.beginPath();
+  octx.moveTo(26, 13);
+  octx.lineTo(32, 16);
+  octx.lineTo(26, 19);
+  octx.closePath();
+  octx.fill();
+
+  return offscreen;
+}
+
+function createInvaderFrame(frameIndex) {
+  // Keeping the original enemy generator!
+  const offscreen = document.createElement('canvas');
+  offscreen.width = 24;
+  offscreen.height = 24;
+  const octx = offscreen.getContext('2d');
+  const legWiggle = (frameIndex % 2 === 0) ? 2 : -2;
+  octx.strokeStyle = '#a8201a';
+  octx.lineWidth = 2;
+  octx.beginPath();
+  octx.moveTo(4, 4 + legWiggle); octx.lineTo(20, 20 - legWiggle);
+  octx.moveTo(4, 20 - legWiggle); octx.lineTo(20, 4 + legWiggle);
+  octx.stroke();
+  octx.fillStyle = '#143642';
+  octx.beginPath();
+  octx.arc(12, 12, 8, 0, Math.PI * 2);
+  octx.fill();
+  octx.fillStyle = '#e55934';
+  octx.fillRect(14, 8, 3, 3);
+  octx.fillRect(14, 13, 3, 3);
+  return offscreen;
+}
+
+// Pre-render Sprites
+const beeFrames = [0, 1, 2, 3].map(f => createBeeFrame(f));
+const invaderFrames = [0, 1, 2, 3].map(f => createInvaderFrame(f));
+
+// --- INITIALIZATION ---
+function initNewGame() {
+  hive = { x: canvas.width / 2, y: canvas.height / 2, radius: 35, hp: 100, maxHp: 100 };
+  bee = { x: canvas.width / 2, y: canvas.height / 2 - 100, radius: 14, speed: 250, angle: 0, stingerLength: 12 };
+  enemies = [];
+  spawnTimer = 0;
+  score = 0;
+  currentFrame = 0;
+  animTimer = 0;
+}
+
+// --- GAME LOOP ---
+function update(dt) {
+  // Only process gameplay logic if we are actually PLAYING.
+  if (currentGameState !== STATE_PLAYING) return;
+
+  // 1. Advance 4-frame animation clock
+  animTimer += dt;
+  if (animTimer >= 0.08) {
+    currentFrame = (currentFrame + 1) % 4;
+    animTimer = 0;
+  }
+
+  // 2. Player Movement
+  let dx = 0; let dy = 0;
+  if (keys['w'] || keys['arrowup']) dy -= 1;
+  if (keys['s'] || keys['arrowdown']) dy += 1;
+  if (keys['a'] || keys['arrowleft']) dx -= 1;
+  if (keys['d'] || keys['arrowright']) dx += 1;
+
+  if (dx !== 0 || dy !== 0) {
+    const len = Math.hypot(dx, dy);
+    dx /= len; dy /= len;
+    bee.x += dx * bee.speed * dt;
+    bee.y += dy * bee.speed * dt;
+    bee.angle = Math.atan2(dy, dx);
+  }
+  bee.x = Math.max(20, Math.min(canvas.width - 20, bee.x));
+  bee.y = Math.max(20, Math.min(canvas.height - 20, bee.y));
+
+  // 3. Enemy Spawning
+  spawnTimer += dt;
+  if (spawnTimer >= spawnInterval) {
+    spawnTimer = 0;
+    const side = Math.floor(Math.random() * 4);
+    let ex, ey;
+    if (side === 0) { ex = Math.random() * canvas.width; ey = -20; }
+    else if (side === 1) { ex = canvas.width + 20; ey = Math.random() * canvas.height; }
+    else if (side === 2) { ex = Math.random() * canvas.width; ey = canvas.height + 20; }
+    else { ex = -20; ey = Math.random() * canvas.height; }
+
+    enemies.push({ x: ex, y: ey, radius: 10, speed: 70 + Math.random() * 40 });
+  }
+
+  // Stinger Tip Calculation
+  const stingerX = bee.x + Math.cos(bee.angle) * (bee.radius + bee.stingerLength);
+  const stingerY = bee.y + Math.sin(bee.angle) * (bee.radius + bee.stingerLength);
+
+  // 4. Update Enemies & Check Collisions
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    const angleToHive = Math.atan2(hive.y - e.y, hive.x - e.x);
+    e.x += Math.cos(angleToHive) * e.speed * dt;
+    e.y += Math.sin(angleToHive) * e.speed * dt;
+
+    // A. Check Collision with Stinger
+    const distToStinger = Math.hypot(stingerX - e.x, stingerY - e.y);
+    if (distToStinger < e.radius + 6) {
+      enemies.splice(i, 1);
+      score += 10;
+      continue;
+    }
+
+    // B. Check Collision with Hive
+    const distToHive = Math.hypot(hive.x - e.x, hive.y - e.y);
+    if (distToHive < hive.radius + e.radius) {
+      hive.hp -= 10;
+      enemies.splice(i, 1);
+      if (hive.hp <= 0) {
+        hive.hp = 0;
+        currentGameState = STATE_GAMEOVER; // Transition State
+      }
+    }
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (currentGameState === STATE_SPLASH) {
+    drawSplashScreen();
+  } else {
+    // Both PLAYING and GAMEOVER render the same background/game scene.
+    drawGameScene();
+    if (currentGameState === STATE_GAMEOVER) {
+      drawGameOverOverlay();
+    }
+  }
+}
+
+function drawSplashScreen() {
+  // Simple Procedural BG
+  ctx.fillStyle = '#ffcc00'; // Yellow
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#1a1a1a'; // Stripe color
+  ctx.fillRect(0, 200, canvas.width, 100);
+  ctx.fillRect(0, 400, canvas.width, 100);
+
+  ctx.fillStyle = '#540b0e'; // Brown text
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillText("Jayden Bee's", canvas.width / 2, 120);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 58px sans-serif';
+  // Simple text shadowing
+  ctx.fillStyle = '#111';
+  ctx.fillText("Holdin' Down The Hive", canvas.width / 2 + 3, 183);
+  ctx.fillStyle = '#e09f3e';
+  ctx.fillText("Holdin' Down The Hive", canvas.width / 2, 180);
+
+  // Simple Sprite Version of Jayden Bee (Center, stationary)
+  //const splashBeeFrame = createBeeFrame(0); // Frame 0, hair is static
+  //ctx.save();
+  //ctx.translate(canvas.width / 2, canvas.height / 2 + 50);
+  //ctx.scale(3, 3); // Scale up the sprite for display
+  //ctx.drawImage(splashBeeFrame, -24, -24); // Center wider sprite
+  //ctx.restore();
+
+  // Instruction
+  ctx.fillStyle = '#540b0e';
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText("> Press Any Key To Continue <", canvas.width / 2, canvas.height - 80);
+}
+
+function drawGameScene() {
+  // --- DRAW HIVE ---
+  ctx.fillStyle = '#e09f3e';
+  ctx.beginPath();
+  ctx.arc(hive.x, hive.y, hive.radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#fff3b0'; ctx.lineWidth = 4; ctx.stroke();
+
+  // Hive Entrance Hole
+  ctx.fillStyle = '#540b0e';
+  ctx.beginPath();
+  ctx.arc(hive.x, hive.y, 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // --- DRAW ENEMIES ---
+  enemies.forEach(e => {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    const angleToHive = Math.atan2(hive.y - e.y, hive.x - e.x);
+    ctx.rotate(angleToHive);
+    ctx.drawImage(invaderFrames[currentFrame], -12, -12);
+    ctx.restore();
+  });
+
+  // --- DRAW JAYDEN BEE ---
+  ctx.save();
+  ctx.translate(bee.x, bee.y);
+  ctx.rotate(bee.angle);
+  ctx.drawImage(beeFrames[currentFrame], -24, -24); // Adjusted for wider sprite
+  ctx.restore();
+
+  // --- DRAW UI ---
+  // Hive Health Bar
+  ctx.fillStyle = '#333'; ctx.fillRect(20, 20, 200, 20);
+  ctx.fillStyle = hive.hp > 30 ? '#4caf50' : '#f44336';
+  ctx.fillRect(20, 20, (hive.hp / hive.maxHp) * 200, 20);
+  ctx.strokeStyle = '#fff'; ctx.strokeRect(20, 20, 200, 20);
+
+  ctx.fillStyle = '#fff'; ctx.font = '16px monospace';
+  ctx.fillText(`HIVE HP: ${hive.hp}%`, 30, 36);
+  ctx.fillText(`SCORE: ${score}`, 240, 36);
+}
+
+function drawGameOverOverlay() {
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#e63946';
+  ctx.font = 'bold 48px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('HIVE OVERRUN!', canvas.width / 2, canvas.height / 2 - 20);
+  ctx.fillStyle = '#fff';
+  ctx.font = '20px sans-serif';
+  ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 20);
+  ctx.fillText('Press any key to retry', canvas.width / 2, canvas.height / 2 + 60);
+}
+
+function gameLoop(timestamp) {
+  if (!lastTime) lastTime = timestamp;
+  const dt = (timestamp - lastTime) / 1000; // Delta time in seconds
+  lastTime = timestamp;
+
+  update(dt);
+  draw();
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
