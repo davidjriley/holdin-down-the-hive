@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
   <title>Jayden Bee's Holdin' Down The Hive</title>
   <style>
     body {
@@ -16,17 +16,22 @@
       justify-content: center;
       min-height: 100vh;
       overflow: hidden;
+      touch-action: none; /* Prevents mobile browser scrolling/zooming */
     }
     canvas {
       border: 4px solid #444;
       background-color: #2b2b2b;
       box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-      image-rendering: pixelated; /* Crisp rendering for pixel art */
+      image-rendering: pixelated;
+      max-width: 100vw;
+      max-height: 80vh;
+      touch-action: none;
     }
     .controls {
       margin-top: 12px;
       font-size: 14px;
       color: #aaa;
+      text-align: center;
     }
   </style>
 </head>
@@ -34,7 +39,7 @@
 
   <canvas id="gameCanvas" width="800" height="600"></canvas>
   <div class="controls">
-    <strong>Controls:</strong> WASD or Arrow Keys to Move | Aim stinger at incoming invaders!
+    <strong>Controls:</strong> WASD/Arrows OR Touch/Drag to steer Jayden Bee!
   </div>
 
 <script>
@@ -45,66 +50,103 @@ const ctx = canvas.getContext('2d');
 const STATE_SPLASH = 0;
 const STATE_PLAYING = 1;
 const STATE_GAMEOVER = 2;
-let currentGameState = STATE_SPLASH; // START ON SPLASH SCREEN
+let currentGameState = STATE_SPLASH;
 
 // --- GAME STATE VARIABLES ---
 let lastTime = 0;
 let animTimer = 0;
-let currentFrame = 0; // 0 to 3 for 4-frame animation loop
+let currentFrame = 0;
 
 let hive, bee, enemies, spawnTimer, score;
-const spawnInterval = 1.5; // seconds per enemy
+const spawnInterval = 1.5;
 
-// --- INPUT HANDLING ---
+// --- TOUCH & POINTER TARGET ---
+let touchTarget = null; // { x, y } target position for touch dragging
+
+// Helper: Convert screen touches to Canvas internal coordinates
+function getCanvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+// --- INPUT HANDLING (KEYBOARD + TOUCH) ---
 const keys = {};
 window.addEventListener('keydown', e => {
   keys[e.key.toLowerCase()] = true;
-  // Press Any Key logic on Splash or Game Over
+  handleScreenTap();
+});
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+// Unified Pointer / Touch Listeners
+function handleScreenTap() {
   if (currentGameState === STATE_SPLASH) {
     initNewGame();
     currentGameState = STATE_PLAYING;
   } else if (currentGameState === STATE_GAMEOVER) {
-    currentGameState = STATE_SPLASH; // Back to Splash before Restart
+    currentGameState = STATE_SPLASH;
+  }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  handleScreenTap();
+  if (currentGameState === STATE_PLAYING) {
+    touchTarget = getCanvasPos(e);
   }
 });
-window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
 
-// --- PROCEDURAL 4-FRAME SPRITE GENERATORS ---
-// Generating custom sprites with curly hair and hazel eyes.
+canvas.addEventListener('pointermove', e => {
+  e.preventDefault();
+  if (currentGameState === STATE_PLAYING && e.buttons > 0) {
+    touchTarget = getCanvasPos(e);
+  }
+});
+
+canvas.addEventListener('pointerup', () => touchTarget = null);
+canvas.addEventListener('pointercancel', () => touchTarget = null);
+
+// --- PROCEDURAL SPRITES ---
 function createBeeFrame(frameIndex) {
   const offscreen = document.createElement('canvas');
-  offscreen.width = 32;
-  offscreen.height = 32;
+  offscreen.width = 48;
+  offscreen.height = 48;
   const octx = offscreen.getContext('2d');
 
-  // Wing offset cycling based on frame (0 to 3)
-  const wingOffsets = [0, -4, -1, 3];
-  const wingY = wingOffsets[frameIndex];
+  const wingY = [0, -4, -1, 3][frameIndex];
+  const centerX = 20;
+  const centerY = 24;
 
   // Wings
   octx.fillStyle = 'rgba(200, 240, 255, 0.8)';
   octx.beginPath();
-  octx.ellipse(16, 12 + wingY, 10, 4, Math.PI / 4, 0, Math.PI * 2);
-  octx.ellipse(16, 12 - wingY, 10, 4, -Math.PI / 4, 0, Math.PI * 2);
+  octx.ellipse(centerX, centerY - 6 + wingY, 12, 5, Math.PI / 4, 0, Math.PI * 2);
+  octx.ellipse(centerX, centerY - 6 - wingY, 12, 5, -Math.PI / 4, 0, Math.PI * 2);
   octx.fill();
 
-  // Bee Body (Stripes)
-  octx.fillStyle = '#ffcc00'; // Yellow base
+  // Bee Body
+  octx.fillStyle = '#ffcc00';
   octx.beginPath();
-  octx.arc(16, 16, 10, 0, Math.PI * 2);
+  octx.arc(centerX, centerY, 12, 0, Math.PI * 2);
   octx.fill();
 
-  // Black stripes
+  // Stripes
   octx.fillStyle = '#111';
-  octx.fillRect(12, 8, 3, 16);
-  octx.fillRect(18, 9, 3, 14);
+  octx.fillRect(centerX - 4, centerY - 9, 3, 18);
+  octx.fillRect(centerX + 2, centerY - 8, 3, 16);
 
-  // Stinger (Points Right by default)
+  // Stinger
   octx.fillStyle = '#e63946';
   octx.beginPath();
-  octx.moveTo(26, 13);
-  octx.lineTo(32, 16);
-  octx.lineTo(26, 19);
+  octx.moveTo(centerX + 12, centerY - 3);
+  octx.lineTo(centerX + 20, centerY);
+  octx.lineTo(centerX + 12, centerY + 3);
   octx.closePath();
   octx.fill();
 
@@ -112,7 +154,6 @@ function createBeeFrame(frameIndex) {
 }
 
 function createInvaderFrame(frameIndex) {
-  // Keeping the original enemy generator!
   const offscreen = document.createElement('canvas');
   offscreen.width = 24;
   offscreen.height = 24;
@@ -134,7 +175,6 @@ function createInvaderFrame(frameIndex) {
   return offscreen;
 }
 
-// Pre-render Sprites
 const beeFrames = [0, 1, 2, 3].map(f => createBeeFrame(f));
 const invaderFrames = [0, 1, 2, 3].map(f => createInvaderFrame(f));
 
@@ -147,38 +187,56 @@ function initNewGame() {
   score = 0;
   currentFrame = 0;
   animTimer = 0;
+  touchTarget = null;
 }
 
 // --- GAME LOOP ---
 function update(dt) {
-  // Only process gameplay logic if we are actually PLAYING.
   if (currentGameState !== STATE_PLAYING) return;
 
-  // 1. Advance 4-frame animation clock
   animTimer += dt;
   if (animTimer >= 0.08) {
     currentFrame = (currentFrame + 1) % 4;
     animTimer = 0;
   }
 
-  // 2. Player Movement
+  // 1. Movement Logic (Supports both Touch & Keyboard)
   let dx = 0; let dy = 0;
-  if (keys['w'] || keys['arrowup']) dy -= 1;
-  if (keys['s'] || keys['arrowdown']) dy += 1;
-  if (keys['a'] || keys['arrowleft']) dx -= 1;
-  if (keys['d'] || keys['arrowright']) dx += 1;
+
+  if (touchTarget) {
+    // Touch / Mouse Drag vector
+    const tx = touchTarget.x - bee.x;
+    const ty = touchTarget.y - bee.y;
+    const dist = Math.hypot(tx, ty);
+
+    // Stop moving if we are close enough to finger target
+    if (dist > 8) {
+      dx = tx / dist;
+      dy = ty / dist;
+    }
+  } else {
+    // Keyboard vector
+    if (keys['w'] || keys['arrowup']) dy -= 1;
+    if (keys['s'] || keys['arrowdown']) dy += 1;
+    if (keys['a'] || keys['arrowleft']) dx -= 1;
+    if (keys['d'] || keys['arrowright']) dx += 1;
+
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.hypot(dx, dy);
+      dx /= len; dy /= len;
+    }
+  }
 
   if (dx !== 0 || dy !== 0) {
-    const len = Math.hypot(dx, dy);
-    dx /= len; dy /= len;
     bee.x += dx * bee.speed * dt;
     bee.y += dy * bee.speed * dt;
     bee.angle = Math.atan2(dy, dx);
   }
+
   bee.x = Math.max(20, Math.min(canvas.width - 20, bee.x));
   bee.y = Math.max(20, Math.min(canvas.height - 20, bee.y));
 
-  // 3. Enemy Spawning
+  // 2. Enemy Spawning
   spawnTimer += dt;
   if (spawnTimer >= spawnInterval) {
     spawnTimer = 0;
@@ -196,29 +254,25 @@ function update(dt) {
   const stingerX = bee.x + Math.cos(bee.angle) * (bee.radius + bee.stingerLength);
   const stingerY = bee.y + Math.sin(bee.angle) * (bee.radius + bee.stingerLength);
 
-  // 4. Update Enemies & Check Collisions
+  // 3. Collisions
   for (let i = enemies.length - 1; i >= 0; i--) {
     const e = enemies[i];
     const angleToHive = Math.atan2(hive.y - e.y, hive.x - e.x);
     e.x += Math.cos(angleToHive) * e.speed * dt;
     e.y += Math.sin(angleToHive) * e.speed * dt;
 
-    // A. Check Collision with Stinger
-    const distToStinger = Math.hypot(stingerX - e.x, stingerY - e.y);
-    if (distToStinger < e.radius + 6) {
+    if (Math.hypot(stingerX - e.x, stingerY - e.y) < e.radius + 6) {
       enemies.splice(i, 1);
       score += 10;
       continue;
     }
 
-    // B. Check Collision with Hive
-    const distToHive = Math.hypot(hive.x - e.x, hive.y - e.y);
-    if (distToHive < hive.radius + e.radius) {
+    if (Math.hypot(hive.x - e.x, hive.y - e.y) < hive.radius + e.radius) {
       hive.hp -= 10;
       enemies.splice(i, 1);
       if (hive.hp <= 0) {
         hive.hp = 0;
-        currentGameState = STATE_GAMEOVER; // Transition State
+        currentGameState = STATE_GAMEOVER;
       }
     }
   }
@@ -230,7 +284,6 @@ function draw() {
   if (currentGameState === STATE_SPLASH) {
     drawSplashScreen();
   } else {
-    // Both PLAYING and GAMEOVER render the same background/game scene.
     drawGameScene();
     if (currentGameState === STATE_GAMEOVER) {
       drawGameOverOverlay();
@@ -270,50 +323,48 @@ function drawSplashScreen() {
   // Instruction
   ctx.fillStyle = '#540b0e';
   ctx.font = 'bold 24px monospace';
-  ctx.fillText("> Press Any Key To Continue <", canvas.width / 2, canvas.height - 80);
+  ctx.fillText("> Tap Screen/Press Any Key To Continue <", canvas.width / 2, canvas.height - 80);
 }
 
+
 function drawGameScene() {
-  // --- DRAW HIVE ---
+  // Hive
   ctx.fillStyle = '#e09f3e';
   ctx.beginPath();
   ctx.arc(hive.x, hive.y, hive.radius, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#fff3b0'; ctx.lineWidth = 4; ctx.stroke();
 
-  // Hive Entrance Hole
   ctx.fillStyle = '#540b0e';
   ctx.beginPath();
   ctx.arc(hive.x, hive.y, 12, 0, Math.PI * 2);
   ctx.fill();
 
-  // --- DRAW ENEMIES ---
+  // Enemies
   enemies.forEach(e => {
     ctx.save();
     ctx.translate(e.x, e.y);
-    const angleToHive = Math.atan2(hive.y - e.y, hive.x - e.x);
-    ctx.rotate(angleToHive);
+    ctx.rotate(Math.atan2(hive.y - e.y, hive.x - e.x));
     ctx.drawImage(invaderFrames[currentFrame], -12, -12);
     ctx.restore();
   });
 
-  // --- DRAW JAYDEN BEE ---
+  // Jayden Bee
   ctx.save();
   ctx.translate(bee.x, bee.y);
   ctx.rotate(bee.angle);
-  ctx.drawImage(beeFrames[currentFrame], -24, -24); // Adjusted for wider sprite
+  ctx.drawImage(beeFrames[currentFrame], -24, -24);
   ctx.restore();
 
-  // --- DRAW UI ---
-  // Hive Health Bar
+  // UI
   ctx.fillStyle = '#333'; ctx.fillRect(20, 20, 200, 20);
   ctx.fillStyle = hive.hp > 30 ? '#4caf50' : '#f44336';
   ctx.fillRect(20, 20, (hive.hp / hive.maxHp) * 200, 20);
   ctx.strokeStyle = '#fff'; ctx.strokeRect(20, 20, 200, 20);
 
   ctx.fillStyle = '#fff'; ctx.font = '16px monospace';
-  ctx.fillText(`HIVE HP: ${hive.hp}%`, 30, 36);
-  ctx.fillText(`SCORE: ${score}`, 240, 36);
+  ctx.fillText(`HIVE HP: ${hive.hp}%`, 90, 36);
+  ctx.fillText(`SCORE: ${score}`, 300, 36);
 }
 
 function drawGameOverOverlay() {
@@ -325,12 +376,12 @@ function drawGameOverOverlay() {
   ctx.fillStyle = '#fff';
   ctx.font = '20px sans-serif';
   ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 20);
-  ctx.fillText('Press any key to retry', canvas.width / 2, canvas.height / 2 + 60);
+  ctx.fillText('Tap screen or press any key to retry', canvas.width / 2, canvas.height / 2 + 60);
 }
 
 function gameLoop(timestamp) {
   if (!lastTime) lastTime = timestamp;
-  const dt = (timestamp - lastTime) / 1000; // Delta time in seconds
+  const dt = (timestamp - lastTime) / 1000;
   lastTime = timestamp;
 
   update(dt);
